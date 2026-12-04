@@ -173,6 +173,40 @@ class Operator(OperatorBase):
         logger.debug('PEAK SHAVING:        Power: '+str(load)+'  Battery Power: '+str(power)+'  Time: '+timestamp_to_str(current_timestamp))
         return {"battery_power": power, "timestamp": timestamp_to_str(current_timestamp), "trigger_battery": "yes", "initial_phase": ""}
 
+    def correct(self, data, selector, device_id, timestamp, correction):
+        # Only the last power point is held as a point: the shaver keeps the quarter hours as means and the open one
+        # as sums, and the last point has not been accounted for yet, because that happens with the next value. So a
+        # correction of exactly that point replaces it. A deletion of it cannot restore the point before, which is not
+        # held, and a correction of an earlier point is already part of a mean: both are ignored, and nothing is sent.
+        if selector != "consumption_device":
+            logger.info(f"ignoring correction of {device_id} ({selector}) at {timestamp.isoformat()}, "
+                        f"source: {correction.source}")
+            return None
+        point_time = self._utc_time(timestamp)
+        if self.shaver.last_time is None or point_time != self.shaver.last_time:
+            logger.info(f"ignoring correction of {device_id} at {point_time}, the point is not held any more, "
+                        f"source: {correction.source}")
+            return None
+        if data is None:
+            logger.info(f"ignoring deletion of {device_id} at {point_time}, the point before is not held, "
+                        f"source: {correction.source}")
+            return None
+        try:
+            new_load = float(data['power'])
+        except (KeyError, TypeError, ValueError):
+            logger.info(f"ignoring correction of {device_id} at {point_time}, it has no power value")
+            return None
+        self.shaver.last_load = new_load
+        logger.info(f"replaced the point at {point_time}, source: {correction.source}")
+        return None
+
+    @staticmethod
+    def _utc_time(timestamp: datetime.datetime) -> pd.Timestamp:
+        # UTC without a timezone, as run() keeps its points in.
+        t = pd.Timestamp(timestamp)
+        t = t.tz_localize("UTC") if t.tzinfo is None else t
+        return t.tz_convert("UTC").tz_localize(None)
+
 
 from operator_lib.operator_lib import OperatorLib
 if __name__ == "__main__":
